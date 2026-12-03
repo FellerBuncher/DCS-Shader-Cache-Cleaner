@@ -319,6 +319,7 @@ namespace DcsShaderCacheCleaner
         public CacheInfo Info;
         public string Caption;
         public bool First;
+        public bool Stale;   // contains files older than the latest DCS / driver update
         bool isChecked = true, hover, hoverOpen;
         public event EventHandler CheckedChanged;
 
@@ -394,7 +395,7 @@ namespace DcsShaderCacheCleaner
             }
             g.SmoothingMode = SmoothingMode.None;
 
-            int x = Theme.D(46), right = Width - Theme.D(68), sizeW = Theme.D(120);
+            int x = Theme.D(46), right = Width - Theme.D(68), sizeW = Theme.D(250);
             Color main = Info.Exists ? Theme.Text : Theme.Dim;
             Theme.Text1(g, Caption, Theme.NormalBold, main, new Rectangle(x, Theme.D(7), right - sizeW - x, Theme.D(20)));
             Theme.Text1(g, Info.Path, Theme.Small, Theme.Dim, new Rectangle(x, Theme.D(27), right - sizeW - x, Theme.D(16)), TextFormatFlags.PathEllipsis);
@@ -408,7 +409,9 @@ namespace DcsShaderCacheCleaner
             else
             {
                 Theme.Text1(g, Theme.Bytes(Info.Bytes), Theme.NormalBold, Theme.Text, sr, TextFormatFlags.Right);
-                Theme.Text1(g, Info.Files.ToString("N0") + (Info.Files == 1 ? " file" : " files"), Theme.Small, Theme.Dim, fr, TextFormatFlags.Right);
+                string line = Info.Files.ToString("N0") + (Info.Files == 1 ? " file" : " files");
+                if (Info.Oldest.HasValue) line += "  ·  oldest " + Info.Oldest.Value.ToString("yyyy-MM-dd HH:mm");
+                Theme.Text1(g, line, Stale ? Theme.SmallBold : Theme.Small, Stale ? Theme.Amber : Theme.Dim, fr, TextFormatFlags.Right);
             }
             if (Info.Exists)
             {

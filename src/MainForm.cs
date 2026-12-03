@@ -172,6 +172,11 @@ namespace DcsShaderCacheCleaner
                     }
                 emptyLabel.Visible = rows.Count == 0;
 
+                CollectUpdateEvents();
+                var latest = updateEvents.Count > 0 ? updateEvents.Max(ev => ev.Key) : (DateTime?)null;
+                foreach (var r in rows)
+                    r.Stale = latest.HasValue && r.Info.Files > 0 && r.Info.Oldest.HasValue && r.Info.Oldest.Value < latest.Value;
+
                 BuildCards();
                 BuildAdvice();
                 DoLayout();
@@ -192,7 +197,7 @@ namespace DcsShaderCacheCleaner
             dcsCard.Rows.Clear();
             foreach (var d in dcs)
             {
-                var row = new InfoRow { Name = d.Name + "  ·  " + d.Path, Value = d.Version };
+                var row = new InfoRow { Name = d.Name + (d.UpdatedAt.HasValue ? "  ·  updated " + When(d.UpdatedAt) : "  ·  " + d.Path), Value = d.Version };
                 string old;
                 if (!hasBase) { row.Note = "No history yet - version recorded"; row.NoteColor = Theme.Dim; }
                 else if (!oldDcs.TryGetValue(d.Name, out old)) { row.Note = "New - not seen at " + baseKind; row.NoteColor = Theme.Dim; }
@@ -210,7 +215,7 @@ namespace DcsShaderCacheCleaner
             gpuCard.Rows.Clear();
             foreach (var g in gpus)
             {
-                var row = new InfoRow { Name = g.Name, Value = g.DisplayVersion + (g.IsNvidia ? "   (" + g.RawVersion + ")" : "") };
+                var row = new InfoRow { Name = g.Name + (g.InstalledAt.HasValue ? "  ·  installed " + When(g.InstalledAt) : ""), Value = g.DisplayVersion + (g.IsNvidia ? "   (" + g.RawVersion + ")" : "") };
                 string old;
                 if (!hasBase) { row.Note = "No history yet - version recorded"; row.NoteColor = Theme.Dim; }
                 else if (!oldGpu.TryGetValue(g.Name, out old)) { row.Note = "New - not seen at " + baseKind; row.NoteColor = Theme.Amber; changes.Add("New graphics card: " + g.Name); }
@@ -229,26 +234,74 @@ namespace DcsShaderCacheCleaner
             dcsCard.Invalidate(); gpuCard.Invalidate();
         }
 
+        static string When(DateTime? t) { return t.HasValue ? t.Value.ToString("yyyy-MM-dd HH:mm") : "unknown"; }
+
+        // (time, description) of every DCS update and driver install we can date
+        readonly List<KeyValuePair<DateTime, string>> updateEvents = new List<KeyValuePair<DateTime, string>>();
+
+        void CollectUpdateEvents()
+        {
+            updateEvents.Clear();
+            foreach (var d in dcs)
+                if (d.UpdatedAt.HasValue)
+                    updateEvents.Add(new KeyValuePair<DateTime, string>(d.UpdatedAt.Value, d.Name + " " + d.Version + " updated on " + When(d.UpdatedAt)));
+            foreach (var g in gpus)
+                if (g.InstalledAt.HasValue)
+                    updateEvents.Add(new KeyValuePair<DateTime, string>(g.InstalledAt.Value,
+                        (g.IsNvidia ? "NVIDIA driver " : "Graphics driver ") + g.DisplayVersion + " installed on " + When(g.InstalledAt)));
+        }
+
         void BuildAdvice()
         {
             long files = rows.Sum(r => r.Info.Files);
             long bytes = rows.Sum(r => r.Info.Bytes);
             string since = baseKind == null ? "" : baseKind + " (" + baseDate + ")";
+            DateTime? oldest = null;
+            foreach (var r in rows)
+                if (r.Info.Files > 0 && r.Info.Oldest.HasValue && (oldest == null || r.Info.Oldest.Value < oldest.Value)) oldest = r.Info.Oldest;
+            const string why = "Old shaders can cause stutters, graphics glitches or crashes. DCS rebuilds them automatically on the next start (the first load takes a bit longer).";
 
             if (rows.Count == 0)
             {
                 Set(Theme.Red, '!', "No DCS shader cache folders found",
                     "Expected fxo and metashaders2 in a DCS folder inside Saved Games. If DCS uses another location, click \"Change…\" and select your Saved Games folder.");
             }
-            else if (changes.Count > 0 && files > 0)
-            {
-                Set(Theme.Amber, '!', "Update detected since " + since + " - clearing the shader caches is recommended",
-                    string.Join("\n", changes) + "\nOld shaders can cause stutters, graphics glitches or crashes. DCS rebuilds them automatically on the next start (the first load takes a bit longer).");
-            }
             else if (files == 0)
             {
                 Set(Theme.Green, '✓', "The shader caches are already empty",
                     "Nothing to do. DCS will rebuild the shaders the next time it starts.");
+            }
+            else if (updateEvents.Count > 0 && oldest.HasValue)
+            {
+                // Compare dates: are there cache files older than the latest update?
+                var newer = updateEvents.Where(ev => ev.Key > oldest.Value).OrderByDescending(ev => ev.Key).Select(ev => ev.Value).ToList();
+                if (newer.Count > 0)
+                {
+                    Set(Theme.Amber, '!', "The shader caches are older than the latest update - clearing is recommended",
+                        string.Join("\n", newer) + "\nThe oldest cache file is from " + When(oldest) + ".\n" + why);
+                }
+                else
+                {
+                    var latest = updateEvents.OrderByDescending(ev => ev.Key).First();
+                    var earlier = changes.ToList();
+                    if (earlier.Count > 0)
+                    {
+                        // DCS already rebuilt the caches after the update: accept the current versions as the new baseline
+                        state["CleanDcs"] = DcsSig(); state["CleanGpu"] = GpuSig(); state["CleanDate"] = When(oldest);
+                        State.Save(state);
+                        baseDcs = state["CleanDcs"]; baseGpu = state["CleanGpu"]; baseKind = "last clean"; baseDate = state["CleanDate"];
+                        BuildCards();
+                    }
+                    Set(Theme.Green, '✓', "The shader caches were rebuilt after the latest update",
+                        "Latest update: " + latest.Value + ". The oldest cache file is from " + When(oldest) + ", so it is newer. " +
+                        (earlier.Count > 0 ? "The versions changed since " + since + ", but DCS has already rebuilt the caches since then. " : "") +
+                        "Clearing is not needed; you can still do it if you see graphics problems.");
+                }
+            }
+            else if (changes.Count > 0)
+            {
+                Set(Theme.Amber, '!', "Update detected since " + since + " - clearing the shader caches is recommended",
+                    string.Join("\n", changes) + "\n" + why);
             }
             else if (baseKind == null)
             {

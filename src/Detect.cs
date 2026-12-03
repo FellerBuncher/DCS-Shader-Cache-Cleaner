@@ -15,12 +15,14 @@ namespace DcsShaderCacheCleaner
         public string Name;
         public string Path;
         public string Version;
+        public DateTime? UpdatedAt;   // when the files of this version were written
     }
 
     class GpuInfo
     {
         public string Name;
         public string RawVersion;
+        public DateTime? InstalledAt; // when this driver was put in the Windows driver store
 
         public bool IsNvidia { get { return Name.IndexOf("NVIDIA", StringComparison.OrdinalIgnoreCase) >= 0; } }
 
@@ -33,6 +35,7 @@ namespace DcsShaderCacheCleaner
         public bool Exists;
         public long Files;
         public long Bytes;
+        public DateTime? Oldest;      // oldest LastWriteTime of the cache files
     }
 
     static class Detect
@@ -94,6 +97,7 @@ namespace DcsShaderCacheCleaner
                 {
                     ci.Files++;
                     try { ci.Bytes += f.Length; } catch { }
+                    try { var t = f.LastWriteTime; if (ci.Oldest == null || t < ci.Oldest.Value) ci.Oldest = t; } catch { }
                 }
             }
             catch { }
@@ -179,7 +183,7 @@ namespace DcsShaderCacheCleaner
                 if (!seen.Add(full)) return;
                 string v = ReadVersion(full);
                 if (v == null) return;
-                list.Add(new DcsInstall { Name = name, Path = full, Version = v });
+                list.Add(new DcsInstall { Name = name, Path = full, Version = v, UpdatedAt = UpdateTime(full) });
             }
             catch { }
         }
@@ -212,6 +216,24 @@ namespace DcsShaderCacheCleaner
             return null;
         }
 
+        /// <summary>The DCS updater rewrites autoupdate.cfg and DCS.exe on every update.</summary>
+        static DateTime? UpdateTime(string dir)
+        {
+            DateTime? best = null;
+            foreach (var f in new[] { "autoupdate.cfg", @"bin-mt\DCS.exe", @"bin\DCS.exe" })
+            {
+                try
+                {
+                    var p = System.IO.Path.Combine(dir, f);
+                    if (!File.Exists(p)) continue;
+                    var t = File.GetLastWriteTime(p);
+                    if (best == null || t > best.Value) best = t;
+                }
+                catch { }
+            }
+            return best;
+        }
+
         static string VersionFromLog(string log)
         {
             try
@@ -241,7 +263,7 @@ namespace DcsShaderCacheCleaner
             var other = new List<GpuInfo>();
             try
             {
-                using (var s = new ManagementObjectSearcher("SELECT Name, DriverVersion, PNPDeviceID FROM Win32_VideoController"))
+                using (var s = new ManagementObjectSearcher("SELECT Name, DriverVersion, PNPDeviceID, InstalledDisplayDrivers FROM Win32_VideoController"))
                 {
                     foreach (ManagementObject mo in s.Get())
                     {
@@ -250,6 +272,7 @@ namespace DcsShaderCacheCleaner
                         var pnp = Convert.ToString(mo["PNPDeviceID"]);
                         if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(ver)) continue;
                         var g = new GpuInfo { Name = name.Trim(), RawVersion = ver.Trim() };
+                        g.InstalledAt = DriverInstallTime(Convert.ToString(mo["InstalledDisplayDrivers"]));
                         if (pnp != null && pnp.StartsWith(@"PCI\", StringComparison.OrdinalIgnoreCase)) physical.Add(g); else other.Add(g);
                     }
                 }
@@ -259,6 +282,29 @@ namespace DcsShaderCacheCleaner
             // one entry per model + driver (SLI / identical cards)
             return src.GroupBy(g => g.Name + "|" + g.RawVersion).Select(x => x.First())
                       .OrderBy(g => g.IsNvidia ? 0 : 1).ToList();
+        }
+
+        /// <summary>
+        /// Windows copies every installed driver into a new DriverStore\FileRepository folder,
+        /// so that folder's creation time is the install time (the file dates are the build date).
+        /// </summary>
+        static DateTime? DriverInstallTime(string installedDrivers)
+        {
+            if (string.IsNullOrEmpty(installedDrivers)) return null;
+            foreach (var part in installedDrivers.Split(','))
+            {
+                try
+                {
+                    var file = part.Trim();
+                    if (file.Length == 0) continue;
+                    var dir = System.IO.Path.GetDirectoryName(file);
+                    if (dir != null && dir.IndexOf(@"\DriverStore\", StringComparison.OrdinalIgnoreCase) >= 0 && Directory.Exists(dir))
+                        return Directory.GetCreationTime(dir);
+                    if (File.Exists(file)) return File.GetCreationTime(file);
+                }
+                catch { }
+            }
+            return null;
         }
 
         /// <summary>NVIDIA: Windows version 32.0.16.2140 -> driver 621.40. Others: unchanged.</summary>
